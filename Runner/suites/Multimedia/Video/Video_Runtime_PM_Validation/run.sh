@@ -55,7 +55,7 @@ usage() {
     cat <<EOF
 Usage: $0 [options]
 Verify hardware decode correctness after an observed runtime suspend and resume.
-  --streams <value>  Directory containing a supported codec-* reference clip
+  --streams <value>  Extracted clips directory, codec-* or .h264/.264/.h265/.hevc/.vp9
   --codec <value>  One codec to validate, h264, hevc or vp9
   --ffmpeg <value>  Installed FFmpeg binary or path
   --timeout <value>  Per-operation and readiness deadline in seconds
@@ -126,7 +126,7 @@ if [ ! -r "$QUALITY_RUNNER" ] || ! command -v test_run_start >/dev/null 2>&1; th
     test_result_finish SKIP "The existing Video_Codec_Quality implementation is not integrated"
 fi
 QUALITY_RUNNER=$(readlink -f "$QUALITY_RUNNER") || test_result_finish FAIL "Cannot resolve quality runner"
-if ! CHECK_DEPS_NO_EXIT=1 check_dependencies "$FFMPEG" v4l2-ctl readlink find sort cmp sleep; then
+if ! CHECK_DEPS_NO_EXIT=1 check_dependencies "$FFMPEG" v4l2-ctl readlink find sort cmp sleep ln; then
     test_result_finish SKIP "Video lifecycle tools remain unavailable after permitted dependency recovery"
 fi
 FFMPEG=$(command -v "$FFMPEG") || test_result_finish SKIP "Installed FFmpeg is unavailable"

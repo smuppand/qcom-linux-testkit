@@ -14,13 +14,17 @@ and codec. Device and driver identity are derived from the actual hardware decod
 
 | Option | Default | Purpose |
 | --- | --- | --- |
-| `--streams` | `unset` | Directory containing a supported codec-* reference clip |
+| `--streams` | `unset` | Extracted reference clips, including the published IRIS bundle |
 | `--codec` | `h264` | One codec to validate, h264, hevc or vp9 |
 | `--ffmpeg` | `ffmpeg` | Installed FFmpeg binary or path |
 | `--timeout` | `60` | Per-operation and readiness deadline in seconds |
 
 Requires Video_Codec_Quality from PR #643 and image-provided FFmpeg/v4l2-ctl.
-Select a job-provided reference clip, for example h264-reference.h264.
+The LAVA YAML uses `/home/testkit-media/video`, provisioned by the job from
+`video_clips_iris.tar.gz`. Override `STREAMS` or direct-run `--streams` for another
+directory. Existing `codec-*` references take precedence, otherwise `.h264`,
+`.264`, `.h265`, `.hevc` or `.vp9` clips are selected for the requested codec.
+The original files are not renamed, and missing clips still produce SKIP.
 The baseline verifier identifies the actual FFmpeg-selected codec device.
 The same device must decode correctly after the lifecycle operation.
 No driver, firmware or PM policy is selected from a board-name map.

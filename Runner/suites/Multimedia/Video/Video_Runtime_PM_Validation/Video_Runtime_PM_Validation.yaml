@@ -7,7 +7,8 @@ metadata:
   scope:
     - functional
 params:
-  STREAMS: null
+  # Job-provided, extracted video_clips_iris.tar.gz. No target-side download.
+  STREAMS: "/home/testkit-media/video"
   CODEC: "h264"
   FFMPEG: "ffmpeg"
   TIMEOUT: "60"
