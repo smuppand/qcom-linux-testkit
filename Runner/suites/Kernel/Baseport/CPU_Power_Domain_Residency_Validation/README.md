@@ -29,6 +29,12 @@ Use a quiet target. No observed residency skips by default, or fails an explicit
 a new entry, which is valid residency. This measures generic-domain accounting,
 it is not a measurement of physical rail power or firmware acceptance.
 
+Unavailable accounting on one domain does not prevent other discovered CPU
+domains and parents from being checked. Missing kernel-health evidence also
+leaves read-only counter checks enabled. Partial coverage is reported as SKIP
+overall unless a genuine failure is found. Captured counters and exclusions
+are printed to stdout.
+
 
 Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
 SPDX-License-Identifier: BSD-3-Clause

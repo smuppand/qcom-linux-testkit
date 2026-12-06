@@ -29,6 +29,11 @@ idle-policy changes skip as an invalid observation. This extends coverage beyond
 the existing idle-attribute/monotonic-counter validation and does not claim that
 every state or the deepest state was exercised.
 
+All online CPUs are discovered dynamically, including sparse CPU IDs. Missing
+state counters or kernel-health evidence do not prevent other read-only checks.
+Partial coverage is reported as SKIP overall unless a genuine failure is found,
+and stdout shows topology, captured counters and per-CPU results.
+
 
 Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
 SPDX-License-Identifier: BSD-3-Clause

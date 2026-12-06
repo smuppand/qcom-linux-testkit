@@ -108,8 +108,12 @@ if [ -n "$MIN_PERCENT" ] && ! awk -v value="$MIN_PERCENT" 'BEGIN {exit !(value ~
     test_result_finish FAIL "--min-percent must be greater than zero and at most 100"
 fi
 if ! CHECK_DEPS_NO_EXIT=1 check_dependencies sleep cmp cp; then
-    test_result_finish SKIP "Power-domain observation requires image-provided sleep, cmp and cp"
+    test_result_finish SKIP "Power-domain observation requires sleep, cmp and cp, unavailable after permitted dependency recovery"
 fi
+cpu_hotplug_log_topology
+for cpu_name in $(kernel_list_all_cpus); do
+    (cpu_hotplug_log_cpu_topology_one "${cpu_name#cpu}")
+done
 if [ -z "$DOMAIN_ROOT" ]; then
     debug_mount=$(awk '$3 == "debugfs" {print $2; exit}' /proc/mounts)
     if [ -n "$debug_mount" ]; then
@@ -148,6 +152,7 @@ while [ "$added" -eq 1 ]; do
         done <"$domain/sub_domains"
     done
 done
+log_file_with_label CPU-power-domains "$OUT_DIR/domains.list"
 trap 'test_result_finish FAIL "Power-domain residency observation interrupted"' HUP INT TERM
 for phase in before after; do
     phase_dir="$OUT_DIR/$phase"
@@ -158,45 +163,76 @@ for phase in before after; do
     while IFS= read -r name; do
         index=$((index + 1))
         domain="$DOMAIN_ROOT/$name"
+        if [ "$phase" = after ] && ! awk -v id="$index" '$1==id {found=1} END {exit !found}' "$OUT_DIR/before/totals.tsv"; then
+            continue
+        fi
         if [ ! -r "$domain/total_idle_time" ] || [ ! -r "$domain/idle_states" ]; then
             if [ "$phase" = before ]; then
-                test_result_finish SKIP "Domain=$name lacks readable idle accounting, enable genpd debugfs accounting"
+                test_result_record SKIP "Domain=$name lacks readable idle accounting, continuing other CPU domains"
+            else
+                test_result_record FAIL "Previously readable domain=$name lost its idle accounting"
             fi
-            test_result_finish FAIL "Previously readable domain=$name lost its idle accounting"
+            continue
         fi
+        captured=1
         for attribute in total_idle_time idle_states devices sub_domains; do
             if ! cp "$domain/$attribute" "$phase_dir/$index-$attribute.log"; then
-                test_result_finish FAIL "Cannot retain $attribute for domain=$name"
+                test_result_record FAIL "Cannot retain $attribute for domain=$name"
+                captured=0
+            else
+                log_file_with_label "$phase domain=$name $attribute" "$phase_dir/$index-$attribute.log"
             fi
         done
-        idle=$(awk 'NF==2 && $1 ~ /^[0-9]+$/ && $2=="ms" {count++; value=$1} END {if (NR!=1 || count!=1) exit 1; print value}' "$phase_dir/$index-total_idle_time.log") ||
-            test_result_finish FAIL "Domain=$name exposes malformed total_idle_time"
+        [ "$captured" = 1 ] || continue
+        if ! idle=$(awk 'NF==2 && $1 ~ /^[0-9]+$/ && $2=="ms" {count++; value=$1} END {if (NR!=1 || count!=1) exit 1; print value}' "$phase_dir/$index-total_idle_time.log"); then
+            test_result_record FAIL "Domain=$name exposes malformed total_idle_time"
+            continue
+        fi
         if ! awk '
-            NR==1 {if ($1!="State" || $2!="Time(ms)" || $3!="Usage" || $4!="Rejected") bad=1; next}
-            {if ($1 !~ /^S[0-9]+$/ || $3 !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/ || seen[$1]++) bad=1}
+            NR==1 {
+                # Vendor 6.18 uses a two-word time heading and DT state names.
+                sub(/Time[[:space:]]+Spent\(ms\)/, "Time(ms)")
+                columns=NF
+                if ($1!="State" || $2!="Time(ms)" || $3!="Usage" || $4!="Rejected") bad=1
+                if (NF!=4 && NF!=6 && NF!=7) bad=1
+                if (NF>=6 && ($5!="Above" || $6!="Below")) bad=1
+                if (NF==7 && $7!="S2idle") bad=1
+                next
+            }
+            {
+                if (NF!=columns || seen[$1]++) bad=1
+                for (field=2; field<=NF; field++) if ($field !~ /^[0-9]+$/) bad=1
+            }
             END {exit (bad || NR<2)}
         ' "$phase_dir/$index-idle_states.log"; then
-            test_result_finish FAIL "Domain=$name exposes malformed idle-state counters"
+            test_result_record FAIL "Domain=$name exposes malformed idle-state counters"
+            continue
         fi
         printf '%s %s\n' "$index" "$idle" >>"$phase_dir/totals.tsv"
     done <"$OUT_DIR/domains.list"
     cat /proc/uptime >"$phase_dir/uptime.log" || test_result_finish FAIL "Cannot capture monotonic observation timing"
     scan_dmesg_errors "$phase_dir/kernel" 'genpd|psci|cpuidle' '' || true
+    if [ "$phase" = before ]; then
+        KERNEL_HEALTH_BEFORE="${DMESG_ACCESS_STATUS:-unavailable}"
+    fi
     if [ "${DMESG_ACCESS_STATUS:-unavailable}" != available ]; then
-        if [ "$phase" = before ]; then
-            test_result_finish SKIP "Power-domain validation requires readable kernel health evidence"
+        if [ "$phase" = after ] && [ "$KERNEL_HEALTH_BEFORE" = available ]; then
+            test_result_record FAIL "Kernel health evidence became unavailable after observation"
+        else
+            test_result_record SKIP "Kernel health evidence is unavailable in phase=$phase, continuing independent domain accounting"
         fi
-        test_result_finish FAIL "Kernel health evidence became unavailable after observation"
     fi
     if [ -s "$phase_dir/kernel/dmesg_errors.log" ]; then
-        test_result_finish FAIL "Power-domain faults are present, inspect $phase_dir/kernel"
+        log_file_with_label "Power-domain-$phase-faults" "$phase_dir/kernel/dmesg_errors.log"
+        test_result_record FAIL "Power-domain faults are present, inspect $phase_dir/kernel"
     fi
     if [ "$phase" = before ]; then
         sleep "$OBSERVE_SECONDS" || test_result_finish FAIL "Domain observation interval was interrupted"
     fi
 done
 if ! cmp -s "$OUT_DIR/before/online.list" "$OUT_DIR/after/online.list"; then
-    test_result_finish SKIP "CPU online topology changed during power-domain observation, rerun without competing hotplug"
+    test_result_record SKIP "CPU online topology changed during power-domain observation, rerun without competing hotplug"
+    test_result_finish
 fi
 elapsed=$(awk 'FILENAME==ARGV[1] {start=$1; next} {print $1-start}' "$OUT_DIR/before/uptime.log" "$OUT_DIR/after/uptime.log")
 if ! awk -v value="$elapsed" 'BEGIN {exit !(value > 0)}'; then
@@ -205,6 +241,9 @@ fi
 index=0
 while IFS= read -r name; do
     index=$((index + 1))
+    if ! awk -v id="$index" '$1==id {found=1} END {exit !found}' "$OUT_DIR/after/totals.tsv"; then
+        continue
+    fi
     attachments_stable=1
     for attribute in devices sub_domains; do
         if ! cmp -s "$OUT_DIR/before/$index-$attribute.log" "$OUT_DIR/after/$index-$attribute.log"; then
@@ -238,4 +277,7 @@ while IFS= read -r name; do
     test_result_record "${verdict%% *}" "Domain=$name measured_idle_percent=${verdict#* }, no arbitrary deepest-state requirement"
 done <"$OUT_DIR/domains.list"
 
+if [ "$TEST_RESULT_FAIL_COUNT" -eq 0 ] && [ "$TEST_RESULT_SKIP_COUNT" -gt 0 ]; then
+    test_result_finish SKIP "Partial CPU power-domain validation, passed=$TEST_RESULT_PASS_COUNT skipped=$TEST_RESULT_SKIP_COUNT, see per-domain and kernel-health reasons above"
+fi
 test_result_finish
