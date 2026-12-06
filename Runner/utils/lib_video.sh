@@ -2790,19 +2790,63 @@ video_restore_driver_binding() {
 
 # video_quality_run_child <label> <runner> <ffmpeg> <streams> <codec> <timeout>
 # Run the existing decode verifier in fresh evidence, expose VIDEO_QUALITY_NODE.
+# Accept codec-* references first, then conventional elementary-stream suffixes.
+# Create any compatibility link only in this invocation's evidence directory.
 # Return 0 only for one PASS verdict with actual device evidence, 77 for SKIP.
 video_quality_run_child() {
     local label="$1" directory="$TEST_RUN_DIR/$1" status=0 verdict
+    local stream="" candidate extension alternate streams="$4"
     local TEST_RUN_TIMEOUT
     # shellcheck disable=SC2034 # Timeout consumed by shared command execution.
     TEST_RUN_TIMEOUT=$(($6 * 20 + 30))
     VIDEO_QUALITY_NODE=""
     mkdir -p "$directory" || return 1
+    for candidate in "$4/$5"-*; do
+        case "$candidate" in
+            *.md5|*.hashes)
+                continue
+                ;;
+        esac
+        if [ -f "$candidate" ]; then
+            stream="$candidate"
+            break
+        fi
+    done
+    if [ -z "$stream" ]; then
+        case "$5" in
+            h264)
+                extension=h264
+                alternate=264
+                ;;
+            hevc)
+                extension=h265
+                alternate=hevc
+                ;;
+            vp9)
+                extension=vp9
+                alternate=vp9
+                ;;
+            *)
+                return 1
+                ;;
+        esac
+        for candidate in "$4/"*."$extension" "$4/"*."$alternate"; do
+            [ -f "$candidate" ] || continue
+            stream=$(readlink -f "$candidate") || return 1
+            streams="$directory/streams"
+            mkdir -p "$streams" || return 1
+            ln -s "$stream" "$streams/$5-reference.$extension" || return 1
+            break
+        done
+    fi
+    if [ -n "$stream" ]; then
+        log_info "[$label] codec=$5 reference=$stream"
+    fi
     # shellcheck disable=SC2016 # Positional arguments belong to the bounded child.
     test_run_command "$label" sh -c '
         cd "$1" || exit 1
         exec sh "$2" --ffmpeg "$3" --streams "$4" --codecs "$5" --mode decode --rounds 1 --timeout "$6"
-    ' sh "$directory" "$2" "$3" "$4" "$5" "$6" || status=$?
+    ' sh "$directory" "$2" "$3" "$streams" "$5" "$6" || status=$?
     [ "$status" -eq 0 ] || return 1
     verdict=$(awk '
         NR!=1 || NF!=2 || $1!="Video_Codec_Quality" || $2!~/^(PASS|FAIL|SKIP)$/ {bad=1}
