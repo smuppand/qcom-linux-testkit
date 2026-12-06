@@ -133,13 +133,18 @@ if [ -z "$VCPUS" ]; then
     if ! kernel_cpu_list_valid "$online"; then
         test_result_finish SKIP "Cannot discover host online CPUs, provide sysfs CPU topology or --vcpus"
     fi
-    VCPUS=$(expand_cpu_list "$online" | awk 'END {print NR > 1 ? 2 : NR}')
+    VCPUS=$(expand_cpu_list "$online" | awk 'END {print (NR > 1 ? 2 : NR)}')
 fi
 for value in "$VCPUS" "$MEMORY" "$TIMEOUT"; do
     if ! printf '%s\n' "$value" | grep -Eq '^[1-9][0-9]{0,7}$'; then
         test_result_finish FAIL "CPU count, memory and timeout must be positive decimal integers of at most eight digits"
     fi
 done
+if [ -z "$BINARY" ] && ! command -v lkvm >/dev/null 2>&1; then
+    if ! CHECK_DEPS_NO_EXIT=1 check_dependencies lkvm; then
+        log_warn "lkvm is unavailable after permitted package recovery, an explicit --binary can select a provisioned executable"
+    fi
+fi
 binary_status=0
 BINARY=$(test_resolve_executable lkvm "$BINARY") || binary_status=$?
 case "$binary_status" in
