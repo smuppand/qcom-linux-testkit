@@ -718,6 +718,16 @@ def validate_jobs(api, folder, manifest):
                   if item["path"] in definition_errors]
         if entry.get("preparation_error"):
             errors.append(entry["preparation_error"])
+        # The server's schema check does not enforce the dispatcher's
+        # DEFAULT_TEST_NAME_CLASS from lava_common.constants. Check every
+        # actual job definition, including retained template definitions.
+        for action in job.get("actions", []):
+            for item in action.get("test", {}).get("definitions", []):
+                name = item.get("name")
+                if not isinstance(name, str) or not re.fullmatch(r"[\w-]+", name):
+                    errors.append(f"Invalid LAVA test definition name {name!r} "
+                                  f"in {entry['file']} ({item.get('path', 'inline')}). "
+                                  "Use only letters, digits, underscores or hyphens")
         error = definition_validation_error(api, "/api/v0.2/jobs/validate/", {
             "definition": definition, "strict": True,
         }, "Job valid.")

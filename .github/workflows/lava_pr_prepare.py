@@ -1254,9 +1254,11 @@ def append_tests(jobs, affected, documents, by_suite, selections, config, source
                 selected_names = [old["name"] for old in equivalent]
                 disposition = "covered by baseline" if include_meta_qcom else "selected from baseline"
             else:
-                name = "pr-" + Path(path).stem + "-" + digest(choice)[:8]
-                if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
-                    raise ValueError("Definition filename must form a valid LAVA name")
+                # Dispatcher names exclude dots and other punctuation, even
+                # when the source YAML filename contains a model extension.
+                # Hash the original choice so normalized stems stay distinct.
+                stem = re.sub(r"[^A-Za-z0-9_-]", "-", Path(path).stem)
+                name = "pr-" + stem + "-" + digest(choice)[:8]
                 definition.update(name=name, repository=source_url,
                                   **{"from": "url", "strip-components": 1})
                 selected_names = [name]
