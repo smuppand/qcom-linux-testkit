@@ -14,6 +14,21 @@ Models are external test assets. Provision the required `.tflite` file on the
 device and pass its path through `--model` or `TFLITE_MODEL`. This is the
 required Yocto workflow.
 
+For LAVA, set `TFLITE_MODEL` in the selected definition's job-level
+`parameters` to the absolute path already provisioned on the DUT. For example:
+
+```yaml
+parameters:
+  TFLITE_MODEL: /opt/test-models/inception_v3_quantized.tflite
+  TFLITE_TIMEOUT: "180"
+  TFLITE_CONFIGURATION: auto
+```
+
+The definitions pass these existing controls to the runner's environment.
+Leaving the model empty still produces SKIP, installing the benchmark package
+does not supply a model. GPU/HTP also require Config 2 runtime libraries,
+selecting an overlay or supplying a model does not replace those prerequisites.
+
 On supported desktop distributions, the Inception CPU and GPU suites can
 explicitly download the official Qualcomm AI Hub Models TFLite `w8a8` asset
 with `--fetch-model`. The default release is `0.63.0`, the latest public tag
