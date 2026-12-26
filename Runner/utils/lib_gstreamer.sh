@@ -3579,3 +3579,239 @@ gstreamer_verify_rotation() {
     return 1
   fi
 }
+
+# ==================== IMSDK plugin introspection ====================
+# Element sets of the Qualcomm IM SDK GStreamer plugins (qimsdk) as packaged
+# for each distro. They follow the packaging, not the upstream CMake defaults.
+# Yocto (meta-qcom gst-plugins-imsdk recipes):
+#   base     gst-plugins-imsdk-oss on qcom-multimedia-image (videoproc, sw,
+#            ml, tflite, messaging, redissink), on base and overlay images
+#   optional base elements a build may drop (onnx is removed in CI builds)
+#   overlay  gst-plugins-imsdk-prop on qcom-multimedia-proprietary-image
+#            (qairt qnn/snpe, smartvencbin, camera qmmfsrc/jpegenc)
+# Debian/Ubuntu (qualcomm-linux/pkg-qimsdk debian/rules): no tflite, ML bins,
+#   beamforming or QAIRT plugins; the full package set adds qmmfsrc and
+#   smartvencbin on top of gstreamer1.0-plugins-qimsdk-oss.
+
+# gstreamer_imsdk_elements <base|optional|overlay> [yocto|deb]
+# Prints the element factory names of one IMSDK set, one per line. The
+# packaging defaults to deb on Debian and Ubuntu and to yocto elsewhere.
+gstreamer_imsdk_elements() {
+  gie_family="${2:-}"
+  if [ -z "$gie_family" ]; then
+    case "$(pkg_detect_os_id 2>/dev/null)" in
+      debian|ubuntu) gie_family=deb ;;
+      *) gie_family=yocto ;;
+    esac
+  fi
+  gie_common="qtivtransform qtivcomposer qtivoverlay qtivsplit \
+    qtibatch qtistreamdemux qtirtspbin qtisocketsink qtisocketsrc \
+    qtiuridecodebin qtivideotemplate \
+    qtimetamux qtimetatransform qtimlaconverter qtimldemux \
+    qtimlmetaextractor qtimlmetaparser qtimlpostprocess qtimlvconverter \
+    qtiobjtracker qtirestrictedzonedbg qtimsgpub qtimsgsub qtiredissink"
+  case "$1:$gie_family" in
+    base:yocto)
+      # shellcheck disable=SC2086 # word list
+      printf '%s\n' $gie_common qtibeamforming qtimltflite \
+        qtimlvideotflitebin qtimlvideoqnnbin qtimlvideosnpebin \
+        qtimlvideoqairtbin qtimlvideoonnxbin
+      ;;
+    base:deb)
+      # shellcheck disable=SC2086 # word list
+      printf '%s\n' $gie_common
+      ;;
+    optional:yocto)
+      printf '%s\n' qtimlonnx
+      ;;
+    optional:deb)
+      ;;
+    overlay:yocto)
+      printf '%s\n' qtiqmmfsrc qtijpegenc qtimlqnn qtimlsnpe qtimlqairt \
+        qtismartvencbin
+      ;;
+    overlay:deb)
+      printf '%s\n' qtiqmmfsrc qtismartvencbin
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# gstreamer_inspect_to_file <element> <outfile>
+# Saves bounded gst-inspect-1.0 output of one element. Returns the has_element
+# codes: GST_ELEM_OK, GST_ELEM_MISSING, GST_ELEM_TIMEOUT or GST_ELEM_NO_TIMEOUT.
+gstreamer_inspect_to_file() {
+  gitf_elem="$1"
+  gitf_out="$2"
+  [ -n "$gitf_elem" ] && [ -n "$gitf_out" ] || return "$GST_ELEM_MISSING"
+  command -v "$GSTINSPECT" >/dev/null 2>&1 || return "$GST_ELEM_MISSING"
+
+  gstreamer_run_bounded "$GST_PROBE_TIMEOUT" TERM "$GSTINSPECT" "$gitf_elem" \
+    >"$gitf_out" 2>&1
+  gitf_rc=$?
+  if gstreamer_bounded_no_timeout "$gitf_rc"; then
+    return "$GST_ELEM_NO_TIMEOUT"
+  fi
+  if gstreamer_bounded_timed_out "$gitf_rc"; then
+    return "$GST_ELEM_TIMEOUT"
+  fi
+  [ "$gitf_rc" -eq 0 ] || return "$GST_ELEM_MISSING"
+  return "$GST_ELEM_OK"
+}
+
+# gstreamer_inspect_detail <inspect-file> <field>
+# Prints one "Factory Details" or "Plugin Details" value, for example Rank,
+# Klass, Filename, Version or "Source module".
+gstreamer_inspect_detail() {
+  awk -v field="$2" '
+    {
+      line = $0
+      sub(/^[ \t]+/, "", line)
+      if (index(line, field) == 1) {
+        rest = substr(line, length(field) + 1)
+        if (rest ~ /^[ \t]/) {
+          sub(/^[ \t]+/, "", rest)
+          print rest
+          exit
+        }
+      }
+    }' "$1" 2>/dev/null
+}
+
+# gstreamer_inspect_pad_templates <inspect-file>
+# Prints "<SRC|SINK> <name> <availability> <first-media-type>" for every pad
+# template. The media type is "none" when the template lists no capabilities.
+gstreamer_inspect_pad_templates() {
+  awk '
+    function flush() {
+      if (dir != "") print dir, name, (avail == "" ? "unknown" : avail), (media == "" ? "none" : media)
+      dir = ""; name = ""; avail = ""; media = ""; incaps = 0
+    }
+    /^Pad Templates:/ { inpads = 1; next }
+    inpads && /^[A-Za-z]/ { flush(); inpads = 0 }
+    !inpads { next }
+    /^[ \t]+(SRC|SINK) template:/ {
+      flush()
+      dir = $1
+      name = $3
+      gsub(/\047/, "", name)
+      next
+    }
+    /^[ \t]+Availability:/ { avail = $2; next }
+    /^[ \t]+Capabilities:/ { incaps = 1; next }
+    incaps && media == "" && /^[ \t]+[a-zA-Z-]+\/[a-zA-Z0-9.+-]+/ {
+      media = $1
+      next
+    }
+    incaps && /^[ \t]+(ANY|EMPTY)[ \t]*$/ && media == "" { media = $1; next }
+    END { flush() }
+  ' "$1" 2>/dev/null
+}
+
+# gstreamer_inspect_formats <inspect-file> <SRC|SINK>
+# Prints the distinct raw video formats listed in the pad templates of one
+# direction, one per line, in template order.
+gstreamer_inspect_formats() {
+  awk -v want="$2" '
+    /^Pad Templates:/ { inpads = 1; next }
+    inpads && /^[A-Za-z]/ { inpads = 0 }
+    !inpads { next }
+    /^[ \t]+(SRC|SINK) template:/ { dir = $1; next }
+    dir == want && /format:/ {
+      line = $0
+      sub(/.*format:[ \t]*/, "", line)
+      gsub(/[{}]/, "", line)
+      gsub(/\(string\)/, "", line)
+      n = split(line, parts, ",")
+      for (i = 1; i <= n; i++) {
+        f = parts[i]
+        gsub(/[ \t]/, "", f)
+        if (f != "" && !(f in seen)) { seen[f] = 1; print f }
+      }
+    }
+  ' "$1" 2>/dev/null
+}
+
+# gstreamer_inspect_has_property <inspect-file> <property>
+# True when the element lists <property> under "Element Properties".
+gstreamer_inspect_has_property() {
+  awk -v prop="$2" '
+    /^Element Properties:/ { inprops = 1; next }
+    inprops && /^[A-Za-z]/ { inprops = 0 }
+    # gst-inspect prints "  %-20s: ", so names of 20 or more characters
+    # are followed by the colon without a space.
+    inprops && /^  [a-zA-Z0-9_-]+[ \t]*:/ {
+      name = $0
+      sub(/^  /, "", name)
+      sub(/[ \t]*:.*/, "", name)
+      if (name == prop) { found = 1; exit }
+    }
+    END { exit(found ? 0 : 1) }
+  ' "$1" 2>/dev/null
+}
+
+# gstreamer_inspect_enum_nicks <inspect-file> <property>
+# Prints the nick of every value of an enum property, one per line, so a test
+# can iterate over the settings this build actually offers (for example the
+# qtivtransform engine or the qtimltflite delegate).
+gstreamer_inspect_enum_nicks() {
+  awk -v prop="$2" '
+    /^Element Properties:/ { inprops = 1; next }
+    inprops && /^[A-Za-z]/ { inprops = 0 }
+    !inprops { next }
+    /^  [a-zA-Z0-9_-]+[ \t]*:/ {
+      name = $0
+      sub(/^  /, "", name)
+      sub(/[ \t]*:.*/, "", name)
+      inside = (name == prop)
+      next
+    }
+    inside && /^[ \t]+\([0-9-]+\):/ {
+      line = $0
+      sub(/^[ \t]+\([0-9-]+\):[ \t]*/, "", line)
+      sub(/[ \t].*/, "", line)
+      if (line != "") print line
+    }
+  ' "$1" 2>/dev/null
+}
+
+# gstreamer_blacklisted_plugins [name-regex]
+# Prints plugin files GStreamer failed to load (gst-inspect-1.0 -b), optionally
+# limited to names matching <name-regex>. A blacklisted plugin is one whose
+# shared object exists but could not be loaded, usually a missing dependency.
+gstreamer_blacklisted_plugins() {
+  command -v "$GSTINSPECT" >/dev/null 2>&1 || return 1
+  gbp_out=$(gstreamer_run_bounded "$GST_PROBE_TIMEOUT" TERM "$GSTINSPECT" -b 2>/dev/null)
+  gbp_rc=$?
+  [ "$gbp_rc" -eq 0 ] || return 1
+  printf '%s\n' "$gbp_out" |
+    awk -v re="${1:-.}" '
+      /^Blacklisted files:/ { inlist = 1; next }
+      /^Total count:/ { inlist = 0 }
+      inlist && NF > 0 && $1 ~ re { print $1 }
+    '
+}
+
+# gstreamer_plugin_files <name-glob>
+# Prints GStreamer plugin shared objects matching <name-glob> found in
+# GST_PLUGIN_PATH, GST_PLUGIN_SYSTEM_PATH and the usual system directories.
+gstreamer_plugin_files() {
+  gpf_glob="$1"
+  gpf_dirs="${GST_PLUGIN_PATH:-}:${GST_PLUGIN_SYSTEM_PATH:-}:${GST_PLUGIN_SYSTEM_PATH_1_0:-}"
+  gpf_dirs="$gpf_dirs:/usr/lib/gstreamer-1.0:/usr/lib64/gstreamer-1.0"
+  gpf_dirs="$gpf_dirs:/usr/lib/aarch64-linux-gnu/gstreamer-1.0:/usr/local/lib/gstreamer-1.0"
+  gpf_seen=""
+  gpf_old_ifs=$IFS
+  IFS=:
+  for gpf_dir in $gpf_dirs; do
+    if [ -z "$gpf_dir" ] || [ ! -d "$gpf_dir" ]; then continue; fi
+    case " $gpf_seen " in *" $gpf_dir "*) continue ;; esac
+    gpf_seen="$gpf_seen $gpf_dir"
+    for gpf_file in "$gpf_dir"/$gpf_glob; do
+      [ -f "$gpf_file" ] && printf '%s\n' "$gpf_file"
+    done
+  done
+  IFS=$gpf_old_ifs
+}
