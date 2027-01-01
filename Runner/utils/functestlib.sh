@@ -19862,6 +19862,48 @@ kernel_log_window_faults() {
     [ -s "$2.faults" ]
 }
 
+# kernel_log_window_faults_report <mark> <output-file> <fault-module-regex> <label> [error-regex]
+# Run kernel_log_window_faults and print the scan on stdout: its parameters
+# (source, window, lines read, collect and count rules), every collected line
+# (a window line matching <fault-module-regex>, or a line of a counted fault
+# block) as "counted" with the rule that matched it or "benign" with the rule
+# that dropped it, at most 40 of each, and a collected/benign/counted
+# summary. Sets KLWFR_FIRST to the first counted line. Returns as
+# kernel_log_window_faults: 0 when lines were counted, 1 for a clean window
+# and 2 when the kernel log cannot be read.
+kernel_log_window_faults_report() {
+    KLWFR_FIRST=""
+    klwfr_rc=0
+    kernel_log_window_faults "$1" "$2" "$3" "${5:-}" || klwfr_rc=$?
+    if [ "$klwfr_rc" -eq 2 ]; then
+        log_warn "KERNEL-SCAN $4: source=dmesg since mark=$1, the kernel log could not be read, no clean window can be claimed"
+        return 2
+    fi
+    klwfr_read=$(awk 'END { print NR }' "$2" 2>/dev/null)
+    log_info "KERNEL-SCAN $4: source=dmesg since mark=$1 window=${KERNEL_LOG_SINCE_STATUS:-unknown} lines_read=${klwfr_read:-0} collect=/$3/ count=fault blocks (oops, BUG, WARNING, panic, abort, lockup, RCU stall, hung task, UBSAN, refcount, SMMU fault) attributed to /$3/${5:+ and lines matching /$5/} benign=other collected lines"
+    klwfr_summary=$(awk -v re="$3" -v faults="$2.faults" '
+        BEGIN { while ((getline l < faults) > 0) counted_line[l] = 1 }
+        {
+            if ($0 in counted_line) {
+                c++
+                if (c <= 40) print "counted rule=fault-block-or-error-regex: " $0
+            } else if ($0 ~ re) {
+                b++
+                if (b <= 40) print "benign rule=not-in-a-fault-block: " $0
+            }
+        }
+        END { printf "SUMMARY collected=%d benign=%d counted=%d\n", b + c, b, c }
+    ' "$2" 2>/dev/null)
+    printf '%s\n' "$klwfr_summary" | while IFS= read -r klwfr_line; do
+        [ -n "$klwfr_line" ] && log_info "KERNEL-SCAN $4: $klwfr_line"
+    done
+    if [ "$klwfr_rc" -eq 0 ]; then
+        # shellcheck disable=SC2034 # Read by the caller.
+        KLWFR_FIRST=$(head -n 1 "$2.faults" | cut -c1-240)
+    fi
+    return "$klwfr_rc"
+}
+
 # kernel_log_unseen_errors <log-file> <error-regex> <baseline-log> <output-file>
 # Write to <output-file> the <log-file> lines matching <error-regex> whose
 # message, without the kernel timestamp, does not appear among the
