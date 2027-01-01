@@ -404,6 +404,56 @@ get_kernel_log() {
     fi
 }
 
+# kernel_boot_el <log-file>
+# Classify the exception level Linux booted at on arm64. Saves this boot's
+# kernel log to <log-file> through kernel_boot_log_capture (journal, then
+# dmesg when the journal lacks the boot banner) and reads, first match wins:
+# the arch/arm64/kernel/smp.c hyp_mode_check() line ("CPU: All CPU(s)
+# started at EL1|EL2", "CPU: CPUs started in inconsistent modes"), then the
+# arch/arm64/kvm/arm.c init line ("kvm [n]: HYP mode not available" means
+# EL1, "... mode initialized successfully" means EL2).
+# Sets KERNEL_BOOT_EL (EL1, EL2, mixed or unknown), KERNEL_BOOT_EL_LINE (the
+# deciding line, empty when unknown), KERNEL_BOOT_EL_SOURCE (hyp_mode_check,
+# kvm or none), KERNEL_BOOT_EL_LINES (lines read), KERNEL_BOOT_EL_LOG (the
+# log file, for further boot-time lookups), KERNEL_BOOT_EL_LOG_SOURCE and
+# KERNEL_BOOT_EL_COVERS_BOOT (yes when the log reaches the boot banner).
+# Call directly, not in a command substitution.
+# Returns 0 when classified, 1 when unknown.
+# shellcheck disable=SC2034 # KERNEL_BOOT_EL_* are read by the calling suite.
+kernel_boot_el() {
+    KERNEL_BOOT_EL=unknown
+    KERNEL_BOOT_EL_LINE=""
+    KERNEL_BOOT_EL_SOURCE=none
+    KERNEL_BOOT_EL_LOG="$1"
+    KERNEL_BOOT_EL_COVERS_BOOT=no
+    if kernel_boot_log_capture "$KERNEL_BOOT_EL_LOG"; then
+        KERNEL_BOOT_EL_COVERS_BOOT=yes
+    fi
+    KERNEL_BOOT_EL_LOG_SOURCE="${KERNEL_BOOT_LOG_SOURCE:-none}"
+    KERNEL_BOOT_EL_LINES=$(grep -c . "$KERNEL_BOOT_EL_LOG" 2>/dev/null)
+    [ -n "$KERNEL_BOOT_EL_LINES" ] || KERNEL_BOOT_EL_LINES=0
+    kbe_line="$(grep -m1 -E 'CPU: (All CPU\(s\) started at EL[12]|CPUs started in inconsistent modes)' "$KERNEL_BOOT_EL_LOG" 2>/dev/null)"
+    if [ -n "$kbe_line" ]; then
+        KERNEL_BOOT_EL_SOURCE=hyp_mode_check
+        case "$kbe_line" in
+            *"started at EL1"*) KERNEL_BOOT_EL=EL1 ;;
+            *"started at EL2"*) KERNEL_BOOT_EL=EL2 ;;
+            *) KERNEL_BOOT_EL=mixed ;;
+        esac
+    else
+        kbe_line="$(grep -m1 -E 'kvm( \[[0-9]+\])?: (HYP mode not available|.*mode initialized successfully)' "$KERNEL_BOOT_EL_LOG" 2>/dev/null)"
+        if [ -n "$kbe_line" ]; then
+            KERNEL_BOOT_EL_SOURCE=kvm
+            case "$kbe_line" in
+                *"HYP mode not available"*) KERNEL_BOOT_EL=EL1 ;;
+                *) KERNEL_BOOT_EL=EL2 ;;
+            esac
+        fi
+    fi
+    KERNEL_BOOT_EL_LINE="$kbe_line"
+    [ "$KERNEL_BOOT_EL" != unknown ]
+}
+
 # Locate a kernel module file by name.
 # Supports uncompressed and commonly compressed module formats.
 # Optional second argument running forbids fallback to another kernel tree.
